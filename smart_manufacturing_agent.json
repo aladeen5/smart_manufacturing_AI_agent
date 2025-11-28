@@ -1,0 +1,124 @@
+{
+  "name": "SCM-AI-Agents-Simulation",
+  "nodes": [
+    {
+      "parameters": { "cronExpression": "0 2 * * *" },
+      "name": "Cron",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [250, 250]
+    },
+    {
+      "parameters": {
+        "requestMethod": "GET",
+        "url": "https://your-forecasting-api.local/forecast?horizon=14",
+        "responseFormat": "json"
+      },
+      "name": "HTTP Forecast",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [500, 250]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO forecasts (sku, location, forecast_date, qty) VALUES {{ $json[\"sku\"] }}, {{ $json[\"location\"] }}, {{ $json[\"date\"] }}, {{ $json[\"qty\"] }};"
+      },
+      "name": "MySQL Save Forecast",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 1,
+      "position": [800, 200]
+    },
+    {
+      "parameters": {
+        "functionCode": "const forecast = items[0].json.forecasts; const inventory = { /* fetch or hardcode for demo */ }; const reorderLines = []; for (const f of forecast){ const sku = f.sku; const curr = inventory[sku]||0; const projected = curr - f.horizon_qty; if(projected < f.safety_stock){ reorderLines.push({sku, qty: Math.max( f.order_up_to - projected, f.min_order)}) } } return reorderLines.length ? reorderLines.map(r=>({json:r})) : [{json:{noop:true}}];"
+      },
+      "name": "Evaluate Reorder",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1100, 250]
+    },
+    {
+      "parameters": {
+        "operation": "boolean",
+        "value1": "={{ $json[\"noop\"] !== true }}",
+        "value2": true
+      },
+      "name": "IF Reorder Needed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1400, 250]
+    },
+    {
+      "parameters": {
+        "requestMethod": "POST",
+        "url": "https://your-llm-service.local/draft_po",
+        "jsonParameters": true,
+        "options": {},
+        "bodyParametersJson": "={ \"reorder\": $json }"
+      },
+      "name": "Draft PO (LLM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1700, 160]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO purchase_orders (po_number, sku, qty, status, total) VALUES ('{{ $json.po_number }}','{{ $json.sku }}',{{ $json.qty }},'{{ $json.status }}',{{ $json.total }});"
+      },
+      "name": "MySQL Create PO",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 1,
+      "position": [2000, 160]
+    },
+    {
+      "parameters": {
+        "fromEmail": "ops@company.com",
+        "toEmail": "supplier@example.com",
+        "subject": "Purchase Order {{ $json.po_number }}",
+        "text": "={{ $json.po_text }}"
+      },
+      "name": "SMTP Send PO",
+      "type": "n8n-nodes-base.smtp",
+      "typeVersion": 1,
+      "position": [2300, 160]
+    },
+    {
+      "parameters": {
+        "requestMethod": "POST",
+        "url": "https://your-routing-api.local/optimize",
+        "jsonParameters": true,
+        "bodyParametersJson": "={ \"stops\": $json.shipment_stops }"
+      },
+      "name": "Routing API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [2000, 360]
+    },
+    {
+      "parameters": {
+        "channel": "ops-channel",
+        "text": "New shipment scheduled for PO {{ $json.po_number }}. ETA: {{ $json.eta }}. Route: {{ $json.route_summary }}"
+      },
+      "name": "Slack Notify",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [2300, 360]
+    }
+  ],
+  "connections": {
+    "Cron": { "main": [[{ "node": "HTTP Forecast", "type": "main", "index": 0 }]] },
+    "HTTP Forecast": { "main": [[{ "node": "MySQL Save Forecast", "type": "main", "index": 0 }, { "node": "Evaluate Reorder", "type": "main", "index": 0 }]] },
+    "Evaluate Reorder": { "main": [[{ "node": "IF Reorder Needed", "type": "main", "index": 0 }]] },
+    "IF Reorder Needed": {
+      "main": [
+        [{ "node": "Draft PO (LLM)", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Draft PO (LLM)": { "main": [[{ "node": "MySQL Create PO", "type": "main", "index": 0 }]] },
+    "MySQL Create PO": { "main": [[{ "node": "SMTP Send PO", "type": "main", "index": 0 }, { "node": "Routing API", "type": "main", "index": 0 }]] },
+    "Routing API": { "main": [[{ "node": "Slack Notify", "type": "main", "index": 0 }]] }
+  }
+}
